@@ -1,0 +1,792 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Colors! AR English Learning Game</title>
+    <!-- Tailwind CSS สำหรับจัดโครงสร้างอย่างรวดเร็วและสวยงาม -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@400;700&family=Sarabun:wght@400;700&display=swap" rel="stylesheet">
+    
+    <!-- ไลบรารีสำหรับควบคุมกล้อง AR ด้วย MediaPipe Hands ตรวจจับฝ่ามืออัจฉริยะ -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+
+    <style>
+        body {
+            font-family: 'Fredoka', 'Sarabun', sans-serif;
+            user-select: none;
+            overflow: hidden;
+            background-color: #0b0f19;
+        }
+        /* กำหนดสัดส่วนบังคับ 16:9 เพื่อรักษาระยะพิกัดการลอยปุ่มบนภาพให้สมดุล */
+        .game-box {
+            aspect-ratio: 16 / 9;
+            max-width: 100%;
+            max-height: 100vh;
+        }
+        /* แอนิเมชันสำหรับตอบถูกและผิดวาบสว่างเต็มจอ */
+        @keyframes correct-flash {
+            0%, 100% { background-color: rgba(34, 197, 94, 0); }
+            50% { background-color: rgba(34, 197, 94, 0.6); }
+        }
+        @keyframes wrong-flash {
+            0%, 100% { background-color: rgba(239, 68, 68, 0); }
+            50% { background-color: rgba(239, 68, 68, 0.6); }
+        }
+        .flash-success { animation: correct-flash 0.5s ease-out; }
+        .flash-danger { animation: wrong-flash 0.5s ease-out; }
+        
+        /* วงแหวนสีทองนับถอยหลังในการเลือกปุ่มด้วยการทับค้าง */
+        .loading-ring {
+            transition: stroke-dashoffset 0.1s linear;
+            transform: rotate(-90deg);
+            transform-origin: 50% 50%;
+        }
+    </style>
+</head>
+<body class="flex items-center justify-center min-h-screen">
+
+    <!-- แหล่งนำเข้าไฟล์เสียงของตัวเกม (คุณครูสามารถเปลี่ยนสลับไฟล์ของตนเองได้ที่นี่) -->
+    <audio id="audioBgMusic" src="audio/bg-music.mp3" loop preload="auto"></audio>
+    <audio id="audioCorrect" src="audio/correct.mp3" preload="auto"></audio>
+    <audio id="audioWrong" src="audio/wrong.mp3" preload="auto"></audio>
+    <audio id="audioFinish" src="audio/finish.mp3" preload="auto"></audio>
+
+    <div id="gameContainer" class="game-box relative w-full h-full bg-slate-900 overflow-hidden shadow-2xl flex flex-col justify-between">
+        
+        <!-- โซนผืนกล้อง AR สำหรับประมวลผลวิดีโอ -->
+        <div id="cameraArea" class="absolute inset-0 z-0 hidden">
+            <video id="webcamVideo" class="hidden" playsinline></video>
+            <canvas id="arCanvas" class="w-full h-full object-cover absolute inset-0"></canvas>
+            <div class="absolute inset-0 bg-slate-950/10 pointer-events-none"></div>
+        </div>
+
+        <div id="screenFlash" class="absolute inset-0 z-40 pointer-events-none"></div>
+
+        <!-- ================= หน้าหลักของเกม (MAIN MENU) ================= -->
+        <!-- ดึงรูปภาพจาก images/main-menu-bg.png และมีระบบประเมินช่วยวิเคราะห์หากรูปไม่แสดงผล -->
+        <div id="mainScreen" class="absolute inset-0 z-20 bg-cover bg-center flex flex-col justify-between transition-all duration-300"
+             style="background-image: url('images/main-menu-bg.png'); background-color: #38bdf8;">
+            
+            <!-- ป้ายผู้ช่วยตรวจจับภาพพื้นหลังอัจฉริยะ (ช่วยวิเคราะห์หากใส่ภาพแล้วนามสกุลเพี้ยนหรือหาไม่เจอ) -->
+            <div id="imageHelperAlert" class="absolute top-4 left-4 z-40 max-w-sm bg-amber-50/95 text-slate-800 p-4 rounded-2xl shadow-2xl border-2 border-amber-500 hidden transition-all">
+                <div class="flex items-start space-x-2">
+                    <span class="text-2xl">⚠️</span>
+                    <div>
+                        <h4 class="font-bold text-amber-800 text-sm">ไม่พบไฟล์ภาพพื้นหลังในโฟลเดอร์!</h4>
+                        <p class="text-[11px] text-slate-600 mt-1 leading-relaxed">
+                            ระบบไม่พบรูปที่ <code class="bg-amber-100 px-1 rounded font-mono">images/main-menu-bg.png</code> กรุณาเช็คตัวสะกด ชื่อโฟลเดอร์ หรือกดปุ่มด้านล่างเพื่อเลือกรูปภาพจากเครื่องของคุณเพื่อเล่นได้ทันที:
+                        </p>
+                        <!-- ทางเลือกฉุกเฉิน: อัปโหลดรูปออฟไลน์จากเครื่องได้โดยตรง -->
+                        <div class="mt-3">
+                            <button onclick="triggerFileBrowser()" class="bg-gradient-to-r from-amber-500 to-orange-600 hover:brightness-105 text-white text-xs font-bold py-1.5 px-3 rounded-lg shadow transition transform active:scale-95">
+                                🖼️ เลือกรูปภาพจากเครื่องของคุณ
+                            </button>
+                            <input type="file" id="imageFileInput" accept="image/*" class="hidden" onchange="uploadLocalBackground(event)">
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- ปุ่มเปลี่ยนรูปภาพเพิ่มเติม -->
+            <button id="changeImageBtn" onclick="triggerFileBrowser()" class="absolute bottom-4 left-4 z-30 bg-slate-900/80 hover:bg-slate-900 text-white border border-white/20 px-3 py-1.5 rounded-xl text-[10px] font-bold hidden shadow-lg flex items-center space-x-1">
+                <span>🔄</span> <span>เปลี่ยนรูปภาพพื้นหลังหน้าแรก</span>
+            </button>
+
+            <!-- แผงปุ่มควบคุมเสียงหลักและหน้าจอ -->
+            <div class="absolute right-4 top-4 z-30 flex space-x-2">
+                <button onclick="controlMusic()" id="musicToggleBtn" class="bg-white/90 hover:bg-white text-slate-800 font-bold px-4 py-2 rounded-xl shadow border border-slate-300 text-xs transition transform active:scale-95">
+                    🔊 เปิดเสียงเพลง
+                </button>
+                <button onclick="toggleFullscreenMode()" class="bg-white/90 hover:bg-white text-slate-800 font-bold px-4 py-2 rounded-xl shadow border border-slate-300 text-xs transition transform active:scale-95">
+                    📺 เต็มหน้าจอ
+                </button>
+            </div>
+
+            <!-- ปุ่มเมนูลอยตัวแบบโปร่งแสง สอดคล้องตามตำแหน่งกล่องในภาพหน้าแรกของคุณครูเป๊ะ (% สัมพัทธ์) -->
+            <!-- 1. ปุ่ม Level 1 -->
+            <button onclick="enterLevel(1)" class="menu-btn-hotspot group absolute border-2 border-dashed border-white/20 hover:border-rose-400 bg-rose-500/0 hover:bg-rose-500/10 rounded-[32px] transition-all duration-300 flex items-center justify-center cursor-pointer shadow-sm" 
+                    style="left: 25.8%; top: 49.5%; width: 17.2%; height: 29.5%;">
+                <div class="opacity-0 group-hover:opacity-100 bg-rose-600 text-white font-bold text-xs px-3 py-1 rounded-full shadow transition-all transform translate-y-2 group-hover:-translate-y-1">
+                    START LEVEL 1
+                </div>
+            </button>
+
+            <!-- 2. ปุ่ม Level 2 -->
+            <button onclick="enterLevel(2)" class="menu-btn-hotspot group absolute border-2 border-dashed border-white/20 hover:border-amber-400 bg-amber-500/0 hover:bg-amber-500/10 rounded-[32px] transition-all duration-300 flex items-center justify-center cursor-pointer shadow-sm" 
+                    style="left: 45.4%; top: 49.5%; width: 17.2%; height: 29.5%;">
+                <div class="opacity-0 group-hover:opacity-100 bg-amber-600 text-white font-bold text-xs px-3 py-1 rounded-full shadow transition-all transform translate-y-2 group-hover:-translate-y-1">
+                    START LEVEL 2
+                </div>
+            </button>
+
+            <!-- 3. ปุ่ม Level 3 -->
+            <button onclick="enterLevel(3)" class="menu-btn-hotspot group absolute border-2 border-dashed border-white/20 hover:border-sky-400 bg-sky-500/0 hover:bg-sky-500/10 rounded-[32px] transition-all duration-300 flex items-center justify-center cursor-pointer shadow-sm" 
+                    style="left: 64.1%; top: 49.5%; width: 17.2%; height: 29.5%;">
+                <div class="opacity-0 group-hover:opacity-100 bg-sky-600 text-white font-bold text-xs px-3 py-1 rounded-full shadow transition-all transform translate-y-2 group-hover:-translate-y-1">
+                    START LEVEL 3
+                </div>
+            </button>
+        </div>
+
+        <!-- ================= หน้าเตรียมความพร้อมกล้อง AR ================= -->
+        <div id="cameraPromptScreen" class="absolute inset-0 z-20 hidden flex-col items-center justify-center bg-slate-900/95 text-white p-6 text-center">
+            <div class="bg-indigo-500/20 p-5 rounded-full mb-4 animate-bounce">
+                <span class="text-5xl">✋</span>
+            </div>
+            <h2 class="text-3xl font-bold text-indigo-400 mb-2">ระบบควบคุมด้วยฝ่ามือ AR</h2>
+            <p class="text-slate-300 max-w-sm mx-auto mb-6 text-sm">
+                โปรนอนุญาตเปิดใช้งานกล้องเพื่อสนุกกับการเลือกคำตอบผ่านฝ่ามือลอยตัวในอากาศ!
+            </p>
+            <div class="space-y-4">
+                <button onclick="activateARSystem()" class="bg-gradient-to-r from-emerald-500 to-teal-500 hover:brightness-105 text-white font-bold text-base px-8 py-3 rounded-full shadow-lg transition-all">
+                    เปิดใช้งานกล้อง AR ตอนนี้
+                </button>
+                <div>
+                    <button onclick="goToHome()" class="text-slate-400 hover:text-white text-xs underline">
+                        ยกเลิกและกลับหน้าหลัก
+                    </button>
+                </div>
+            </div>
+        </div>
+
+        <!-- ================= หน้าจอการแข่งขันเล่นเกม (GAMEPLAY) ================= -->
+        <div id="playZoneScreen" class="absolute inset-0 z-10 hidden flex-col justify-between p-4 pointer-events-none">
+            
+            <div class="flex justify-between items-center w-full z-30 pointer-events-auto">
+                <div class="flex space-x-2">
+                    <div class="bg-slate-900/80 border border-slate-700 px-4 py-1.5 rounded-xl shadow text-white text-center">
+                        <span id="levelLabel" class="text-sm font-bold">Level 1</span>
+                    </div>
+                    <div class="bg-slate-900/80 border border-slate-700 px-4 py-1.5 rounded-xl shadow text-white text-center">
+                        <span class="text-xs text-slate-400 block">SCORE</span>
+                        <span id="scoreText" class="text-base font-bold text-emerald-400">0</span>
+                    </div>
+                </div>
+
+                <div class="bg-slate-900/80 border border-rose-500/50 px-5 py-1.5 rounded-xl shadow text-white flex items-center space-x-2">
+                    <span class="text-sm">⏱️</span>
+                    <span id="countdownTimer" class="text-lg font-bold font-mono">02:00</span>
+                </div>
+
+                <div class="flex space-x-1.5">
+                    <button onclick="resetCurrentMatch()" class="bg-white/90 text-slate-800 p-2 rounded-xl border shadow text-xs pointer-events-auto" title="รีเซ็ตข้อสอบใหม่">
+                        🔄
+                    </button>
+                    <button onclick="quitToMenu()" class="bg-rose-500 text-white px-4 py-1.5 rounded-xl font-bold text-xs border shadow pointer-events-auto">
+                        🚪 ออก
+                    </button>
+                </div>
+            </div>
+
+            <!-- วงกลมคำตอบทั้ง 4 เรียงแถวหน้ากระดานอย่างเป็นระเบียบชัดเจน -->
+            <div class="flex justify-center items-center gap-4 md:gap-8 w-full max-w-5xl mx-auto z-30 pointer-events-auto my-auto relative px-2">
+                
+                <div id="choiceBox0" class="game-choice-btn relative w-28 h-28 sm:w-32 sm:h-32 rounded-full flex items-center justify-center border-4 border-white bg-white shadow-md transition-all cursor-pointer overflow-hidden">
+                    <div id="colorFill0" class="absolute inset-0 rounded-full hidden"></div>
+                    <span id="textFill0" class="text-xl font-bold text-slate-800 z-10">1</span>
+                    <div class="absolute inset-0 z-20 hidden" id="ringWrap0">
+                        <svg class="w-full h-full" viewBox="0 0 100 100">
+                            <circle class="progress-ring loading-ring text-amber-400" id="circleRing0" stroke-width="6" stroke-dasharray="276.4" stroke-dashoffset="276.4" stroke-linecap="round" stroke="currentColor" fill="transparent" r="44" cx="50" cy="50" />
+                        </svg>
+                    </div>
+                </div>
+
+                <div id="choiceBox1" class="game-choice-btn relative w-28 h-28 sm:w-32 sm:h-32 rounded-full flex items-center justify-center border-4 border-white bg-white shadow-md transition-all cursor-pointer overflow-hidden">
+                    <div id="colorFill1" class="absolute inset-0 rounded-full hidden"></div>
+                    <span id="textFill1" class="text-xl font-bold text-slate-800 z-10">2</span>
+                    <div class="absolute inset-0 z-20 hidden" id="ringWrap1">
+                        <svg class="w-full h-full" viewBox="0 0 100 100">
+                            <circle class="progress-ring loading-ring text-amber-400" id="circleRing1" stroke-width="6" stroke-dasharray="276.4" stroke-dashoffset="276.4" stroke-linecap="round" stroke="currentColor" fill="transparent" r="44" cx="50" cy="50" />
+                        </svg>
+                    </div>
+                </div>
+
+                <div id="choiceBox2" class="game-choice-btn relative w-28 h-28 sm:w-32 sm:h-32 rounded-full flex items-center justify-center border-4 border-white bg-white shadow-md transition-all cursor-pointer overflow-hidden">
+                    <div id="colorFill2" class="absolute inset-0 rounded-full hidden"></div>
+                    <span id="textFill2" class="text-xl font-bold text-slate-800 z-10">3</span>
+                    <div class="absolute inset-0 z-20 hidden" id="ringWrap2">
+                        <svg class="w-full h-full" viewBox="0 0 100 100">
+                            <circle class="progress-ring loading-ring text-amber-400" id="circleRing2" stroke-width="6" stroke-dasharray="276.4" stroke-dashoffset="276.4" stroke-linecap="round" stroke="currentColor" fill="transparent" r="44" cx="50" cy="50" />
+                        </svg>
+                    </div>
+                </div>
+
+                <div id="choiceBox3" class="game-choice-btn relative w-28 h-28 sm:w-32 sm:h-32 rounded-full flex items-center justify-center border-4 border-white bg-white shadow-md transition-all cursor-pointer overflow-hidden">
+                    <div id="colorFill3" class="absolute inset-0 rounded-full hidden"></div>
+                    <span id="textFill3" class="text-xl font-bold text-slate-800 z-10">4</span>
+                    <div class="absolute inset-0 z-20 hidden" id="ringWrap3">
+                        <svg class="w-full h-full" viewBox="0 0 100 100">
+                            <circle class="progress-ring loading-ring text-amber-400" id="circleRing3" stroke-width="6" stroke-dasharray="276.4" stroke-dashoffset="276.4" stroke-linecap="round" stroke="currentColor" fill="transparent" r="44" cx="50" cy="50" />
+                        </svg>
+                    </div>
+                </div>
+
+            </div>
+
+            <!-- กล่องโจทย์คำถาม อยู่ด้านล่างสุดของหน้าจอเห็นได้ชัดเจน -->
+            <div class="w-full max-w-3xl mx-auto z-30 pointer-events-auto pb-4">
+                <div class="bg-slate-950/90 border-2 border-sky-400 rounded-2xl p-4 text-center shadow-lg">
+                    <div id="questionColorBox" class="w-24 h-10 rounded-xl mx-auto mb-1.5 border border-white shadow hidden"></div>
+                    <span class="text-[10px] text-sky-300 font-bold block mb-0.5">CHOOSE THE CORRECT ANSWER</span>
+                    <h2 id="mainQuestionTitle" class="text-3xl font-bold text-white tracking-wide">QUESTION</h2>
+                </div>
+            </div>
+
+        </div>
+
+        <!-- ================= หน้าจอสรุปผลคะแนนเมื่อจบเกมการแข่งขัน (SUMMARY SCREEN) ================= -->
+        <div id="summaryScreen" class="absolute inset-0 z-50 hidden flex-col items-center justify-center bg-slate-950/95 text-white p-6 text-center animate-fade-in">
+            <!-- เอฟเฟกต์พลุฉลองสไตล์น่ารัก -->
+            <span class="text-6xl mb-2 animate-bounce">⭐🏆✨</span>
+            <h2 class="text-4xl font-bold text-amber-400 mb-2">หมดเวลาการแข่งขัน!</h2>
+            <p class="text-slate-400 text-sm mb-6">น้องๆ เก่งมากเลย มารับผลรางวัลผลงานกันเถอะ</p>
+            
+            <div class="bg-slate-900 border-2 border-amber-400/50 p-6 rounded-[32px] max-w-sm w-full mb-8 shadow-2xl relative overflow-hidden">
+                <span class="text-xs text-amber-300 font-bold tracking-widest uppercase">SCORE RECEIVED</span>
+                <div id="totalScoreText" class="text-6xl font-black text-white my-2 tracking-wider animate-pulse">0</div>
+                <div class="text-3xl my-3">⭐⭐⭐</div>
+                <p id="feedbackQuote" class="text-xs text-slate-300 font-bold mt-2 px-4 leading-relaxed">
+                    ยอดเยี่ยมมากเด็กๆ!
+                </p>
+            </div>
+
+            <div class="flex space-x-3 w-full max-w-xs">
+                <!-- ปุ่มเล่นอีกครั้งเพื่อท้าทายสถิติเดิม -->
+                <button onclick="resetCurrentMatch()" class="flex-1 bg-gradient-to-r from-emerald-500 to-teal-500 text-white font-bold py-3.5 rounded-2xl border-b-4 border-emerald-700 active:border-b-0 hover:brightness-105 transition-all text-sm shadow-lg">
+                    🔄 เล่นอีกครั้ง
+                </button>
+                <!-- ปุ่มย้อนกลับไปหน้าปกหลัก -->
+                <button onclick="goToHome()" class="flex-1 bg-gradient-to-r from-sky-500 to-indigo-500 text-white font-bold py-3.5 rounded-2xl border-b-4 border-sky-700 active:border-b-0 hover:brightness-105 transition-all text-sm shadow-lg">
+                    🏠 หน้าแรก
+                </button>
+            </div>
+        </div>
+
+    </div>
+
+    <!-- ================= ระบบประมวลผลการทำงานหลัก ================= -->
+    <script>
+        // --- คลังข้อมูลคำศัพท์เรื่องสี ---
+        const colorData = [
+            { id: 'red', en: 'Red', hex: '#ef4444' },
+            { id: 'yellow', en: 'Yellow', hex: '#eab308' },
+            { id: 'green', en: 'Green', hex: '#22c55e' },
+            { id: 'blue', en: 'Blue', hex: '#3b82f6' },
+            { id: 'white', en: 'White', hex: '#ffffff' },
+            { id: 'black', en: 'Black', hex: '#000000' },
+            { id: 'pink', en: 'Pink', hex: '#ec4899' },
+            { id: 'gray', en: 'Gray', hex: '#6b7280' },
+            { id: 'orange', en: 'Orange', hex: '#f97316' },
+            { id: 'purple', en: 'Purple', hex: '#a855f7' },
+            { id: 'brown', en: 'Brown', hex: '#78350f' }
+        ];
+
+        // --- พารามิเตอร์สถานะตัวเกม ---
+        let chosenLvl = 1;
+        let score = 0;
+        let runningGame = false;
+        let clocks = 120; // 2 นาที
+        let clockInterval = null;
+        let activeQuiz = null;
+        let currentOptions = [];
+        let lockedAnswerState = false;
+
+        // จุดตรวจจับและตัวแปรกล้อง AR
+        let detector = null;
+        let camSource = null;
+        let arActive = false;
+        let cursorSmoothPos = null;
+        let currentFocusedChoice = -1;
+        let hoverTimeMark = 0;
+        let currentFocusedMenuBtn = -1;
+        let hoverMenuTimeMark = 0;
+
+        // ตัวแปรไฟล์เสียงนำเข้าภายนอก
+        const soundBg = document.getElementById('audioBgMusic');
+        const soundCorrect = document.getElementById('audioCorrect');
+        const soundWrong = document.getElementById('audioWrong');
+        const soundFinish = document.getElementById('audioFinish');
+        let musicActive = false;
+
+        // --- ระบบตรวจสอบภาพพื้นหลังอัตโนมัติ (ป้องกันรูปภาพไม่ขึ้นอย่างถาวร) ---
+        window.addEventListener('DOMContentLoaded', () => {
+            const savedLocalBg = localStorage.getItem('colors_ar_manual_bg');
+            if (savedLocalBg) {
+                applyLocalImageBackground(savedLocalBg);
+                return;
+            }
+
+            const testImg = new Image();
+            testImg.src = 'images/main-menu-bg.png';
+            testImg.onload = function() {
+                console.log("พบไฟล์รูปภาพ 'images/main-menu-bg.png' เรียบร้อยแล้ว!");
+            };
+            testImg.onerror = function() {
+                console.warn("ไม่สามารถดึงรูปภาพแบบออฟไลน์ได้โดยตรง จึงเปิดหน้าต่างช่วยเหลือขึ้นมาแนะนำผู้ใช้งาน");
+                document.getElementById('imageHelperAlert').classList.remove('hidden');
+            };
+        });
+
+        function triggerFileBrowser() {
+            document.getElementById('imageFileInput').click();
+        }
+
+        function uploadLocalBackground(event) {
+            const file = event.target.files[0];
+            if (file) {
+                const reader = new FileReader();
+                reader.onload = function(e) {
+                    const resultData = e.target.result;
+                    applyLocalImageBackground(resultData);
+                    try {
+                        localStorage.setItem('colors_ar_manual_bg', resultData);
+                    } catch(err) {
+                        console.warn("ไม่สามารถบันทึกภาพลงในเครื่องระยะยาวได้เนื่องจากขนาดใหญ่เกินขีดจำกัด แต่สามารถเล่นบนเบราว์เซอร์ปัจจุบันได้ปกติ", err);
+                    }
+                };
+                reader.readAsDataURL(file);
+            }
+        }
+
+        function applyLocalImageBackground(dataUrl) {
+            const menuScreen = document.getElementById('mainScreen');
+            menuScreen.style.backgroundImage = `url('${dataUrl}')`;
+            document.getElementById('imageHelperAlert').classList.add('hidden');
+            document.getElementById('changeImageBtn').classList.remove('hidden');
+
+            document.querySelectorAll('.menu-btn-hotspot').forEach(b => {
+                b.style.borderStyle = 'none';
+            });
+        }
+
+        // --- ระบบเล่นเสียงเอฟเฟกต์ต่าง ๆ ---
+        function controlMusic() {
+            if (musicActive) {
+                soundBg.pause();
+                musicActive = false;
+                document.getElementById('musicToggleBtn').innerText = "🔊 เปิดเสียงเพลง";
+            } else {
+                soundBg.play().catch(e => console.log("ต้องกดเริ่มการปฏิสัมพันธ์ก่อนระบบความปลอดภัยจึงจะยอมให้เปิดเพลง"));
+                musicActive = true;
+                document.getElementById('musicToggleBtn').innerText = "🔇 ปิดเสียงเพลง";
+            }
+        }
+
+        function triggerCorrectSound() {
+            soundCorrect.currentTime = 0;
+            soundCorrect.play().catch(e => {});
+        }
+
+        function triggerWrongSound() {
+            soundWrong.currentTime = 0;
+            soundWrong.play().catch(e => {});
+        }
+
+        function triggerFinishSound() {
+            soundFinish.currentTime = 0;
+            soundFinish.play().catch(e => {});
+        }
+
+        // --- ปรับขยายหน้าจอเกมให้สอดรับมุมมองเต็มจอ ---
+        function toggleFullscreenMode() {
+            const container = document.getElementById('gameContainer');
+            if (!document.fullscreenElement) {
+                if (container.requestFullscreen) container.requestFullscreen();
+                else if (container.webkitRequestFullscreen) container.webkitRequestFullscreen();
+            } else {
+                if (document.exitFullscreen) document.exitFullscreen();
+            }
+        }
+
+        // --- ควบคุมการย้ายหน้าต่างของฉาก ---
+        function goToHome() {
+            document.getElementById('summaryScreen').classList.add('hidden');
+            document.getElementById('playZoneScreen').classList.add('hidden');
+            document.getElementById('cameraPromptScreen').classList.add('hidden');
+            document.getElementById('mainScreen').classList.remove('hidden');
+            runningGame = false;
+            clearInterval(clockInterval);
+        }
+
+        function enterLevel(lvl) {
+            chosenLvl = lvl;
+            if (!musicActive) { controlMusic(); }
+            document.getElementById('mainScreen').classList.add('hidden');
+            document.getElementById('cameraPromptScreen').classList.remove('hidden');
+        }
+
+        function quitToMenu() {
+            runningGame = false;
+            clearInterval(clockInterval);
+            goToHome();
+        }
+
+        // --- เริ่มต้นการจับพิกัดวิดีโอกล้องและ MediaPipe ---
+        async function activateARSystem() {
+            try {
+                const stream = await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 360 } });
+                const video = document.getElementById('webcamVideo');
+                video.srcObject = stream;
+                video.play();
+                arActive = true;
+
+                await startMediaPipeFramework();
+
+                document.getElementById('cameraPromptScreen').classList.add('hidden');
+                document.getElementById('cameraArea').classList.remove('hidden');
+                document.getElementById('playZoneScreen').classList.remove('hidden');
+
+                launchMatch();
+            } catch (err) {
+                console.warn("ไม่เปิดกล้องหรือไม่มีเว็บแคม บังคับเข้าสู่ระเบียบการคลิกสัมผัสแทน", err);
+                document.getElementById('cameraPromptScreen').classList.add('hidden');
+                document.getElementById('playZoneScreen').classList.remove('hidden');
+                launchMatch();
+            }
+        }
+
+        async function startMediaPipeFramework() {
+            if (detector) return;
+            const canvas = document.getElementById('arCanvas');
+            const ctx = canvas.getContext('2d');
+            const video = document.getElementById('webcamVideo');
+
+            detector = new Hands({
+                locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+            });
+
+            detector.setOptions({
+                maxNumHands: 1,
+                modelComplexity: 1,
+                minDetectionConfidence: 0.5,
+                minTrackingConfidence: 0.5
+            });
+
+            detector.onResults((results) => {
+                if (canvas.width !== canvas.clientWidth || canvas.height !== canvas.clientHeight) {
+                    canvas.width = canvas.clientWidth;
+                    canvas.height = canvas.clientHeight;
+                }
+
+                ctx.save();
+                ctx.clearRect(0, 0, canvas.width, canvas.height);
+                
+                // วาดภาพวิดีโอสะท้อนกลับด้านแบบ Mirror (เพื่อไม่ให้เด็กๆ สับสนระหว่างขยับซ้าย-ขวา)
+                ctx.translate(canvas.width, 0);
+                ctx.scale(-1, 1);
+                ctx.drawImage(results.image, 0, 0, canvas.width, canvas.height);
+                ctx.restore();
+
+                if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                    const marks = results.multiHandLandmarks[0];
+                    const targetX = (1 - marks[8].x) * canvas.width;
+                    const targetY = marks[8].y * canvas.height;
+
+                    if (!cursorSmoothPos) {
+                        cursorSmoothPos = { x: targetX, y: targetY };
+                    } else {
+                        cursorSmoothPos.x = cursorSmoothPos.x * 0.6 + targetX * 0.4;
+                        cursorSmoothPos.y = cursorSmoothPos.y * 0.6 + targetY * 0.4;
+                    }
+
+                    // วาดวงพอยน์เตอร์ควบคุม
+                    ctx.beginPath();
+                    ctx.arc(cursorSmoothPos.x, cursorSmoothPos.y, 20, 0, 2 * Math.PI);
+                    ctx.fillStyle = 'rgba(234, 179, 8, 0.45)';
+                    ctx.strokeStyle = '#ffffff';
+                    ctx.lineWidth = 3;
+                    ctx.fill();
+                    ctx.stroke();
+
+                    if (runningGame) {
+                        evaluateGameplayHover(cursorSmoothPos.x, cursorSmoothPos.y);
+                    } else {
+                        evaluateMainMenuHover(cursorSmoothPos.x, cursorSmoothPos.y);
+                    }
+                } else {
+                    clearProgressCircles();
+                    clearMenuButtonsHover();
+                }
+            });
+
+            camSource = new Camera(video, {
+                onFrame: async () => { if (arActive) await detector.send({ image: video }); },
+                width: 640,
+                height: 360
+            });
+            camSource.start();
+        }
+
+        // --- เช็คพิกัดการค้างปุ่มในหน้าแรกด้วยฝ่ามือ AR ---
+        function evaluateMainMenuHover(px, py) {
+            const hotspots = document.querySelectorAll('.menu-btn-hotspot');
+            let matched = false;
+
+            hotspots.forEach((btn, index) => {
+                const box = btn.getBoundingClientRect();
+                const view = document.getElementById('gameContainer').getBoundingClientRect();
+                
+                const left = box.left - view.left;
+                const right = box.right - view.left;
+                const top = box.top - view.top;
+                const bottom = box.bottom - view.top;
+
+                if (px >= left && px <= right && py >= top && py <= bottom) {
+                    matched = true;
+                    if (currentFocusedMenuBtn !== index) {
+                        currentFocusedMenuBtn = index;
+                        hoverMenuTimeMark = Date.now();
+                        btn.style.backgroundColor = 'rgba(251, 191, 36, 0.2)';
+                    } else {
+                        if (Date.now() - hoverMenuTimeMark >= 1000) {
+                            enterLevel(index + 1);
+                            clearMenuButtonsHover();
+                        }
+                    }
+                } else {
+                    btn.style.backgroundColor = 'rgba(251, 191, 36, 0)';
+                }
+            });
+
+            if (!matched) currentFocusedMenuBtn = -1;
+        }
+
+        function clearMenuButtonsHover() {
+            currentFocusedMenuBtn = -1;
+            document.querySelectorAll('.menu-btn-hotspot').forEach(b => b.style.backgroundColor = 'rgba(251, 191, 36, 0)');
+        }
+
+        // --- เช็คพิกัดการค้างตัวเลือกในด่านการเล่นเกมด้วยฝ่ามือ AR (หน่วงดีเลย์ 1 วินาที) ---
+        function evaluateGameplayHover(px, py) {
+            if (lockedAnswerState || !runningGame) {
+                clearProgressCircles();
+                return;
+            }
+
+            let hoveredIdx = -1;
+            for (let i = 0; i < 4; i++) {
+                const el = document.getElementById(`choiceBox${i}`);
+                const box = el.getBoundingClientRect();
+                const view = document.getElementById('gameContainer').getBoundingClientRect();
+
+                const left = box.left - view.left;
+                const right = box.right - view.left;
+                const top = box.top - view.top;
+                const bottom = box.bottom - view.top;
+
+                if (px >= left && px <= right && py >= top && py <= bottom) {
+                    hoveredIdx = i;
+                    break;
+                }
+            }
+
+            if (hoveredIdx !== -1) {
+                if (currentFocusedChoice !== hoveredIdx) {
+                    currentFocusedChoice = hoveredIdx;
+                    hoverTimeMark = Date.now();
+                    document.getElementById(`ringWrap${hoveredIdx}`).classList.remove('hidden');
+                } else {
+                    const progressTime = Date.now() - hoverTimeMark;
+                    const ratio = Math.min(progressTime / 1000, 1.0);
+
+                    const ringCircle = document.getElementById(`circleRing${hoveredIdx}`);
+                    ringCircle.style.strokeDashoffset = 276.4 - (ratio * 276.4);
+
+                    if (ratio >= 1.0) {
+                        commitAnswer(hoveredIdx);
+                        clearProgressCircles();
+                    }
+                }
+            } else {
+                clearProgressCircles();
+            }
+        }
+
+        function clearProgressCircles() {
+            currentFocusedChoice = -1;
+            for (let i = 0; i < 4; i++) {
+                const ring = document.getElementById(`circleRing${i}`);
+                if (ring) ring.style.strokeDashoffset = 276.4;
+                const wrap = document.getElementById(`ringWrap${i}`);
+                if (wrap) wrap.classList.add('hidden');
+            }
+        }
+
+        document.querySelectorAll('.game-choice-btn').forEach((btn, index) => {
+            btn.addEventListener('click', () => {
+                if (!lockedAnswerState && runningGame) commitAnswer(index);
+            });
+        });
+
+        // --- เริ่มเล่นเกมและบริหารเวลา 2 นาที ---
+        function launchMatch() {
+            score = 0;
+            clocks = 120; // 120 วินาที
+            document.getElementById('scoreText').innerText = score;
+            document.getElementById('levelLabel').innerText = `Level ${chosenLvl}`;
+            document.getElementById('summaryScreen').classList.add('hidden');
+            
+            refreshClockUI();
+            clearInterval(clockInterval);
+            clockInterval = setInterval(() => {
+                clocks--;
+                refreshClockUI();
+                if (clocks <= 0) stopMatch();
+            }, 1000);
+
+            runningGame = true;
+            nextQuestion();
+        }
+
+        function refreshClockUI() {
+            const mins = Math.floor(clocks / 60).toString().padStart(2, '0');
+            const secs = (clocks % 60).toString().padStart(2, '0');
+            document.getElementById('countdownTimer').innerText = `${mins}:${secs}`;
+        }
+
+        function resetCurrentMatch() {
+            clearInterval(clockInterval);
+            launchMatch();
+        }
+
+        // --- เตรียมสุ่มตั้งโจทย์คำถามถัดไป ---
+        function nextQuestion() {
+            lockedAnswerState = false;
+            clearProgressCircles();
+
+            for (let i = 0; i < 4; i++) {
+                const btn = document.getElementById(`choiceBox${i}`);
+                btn.style.opacity = '1';
+                btn.className = "game-choice-btn relative w-28 h-28 sm:w-32 sm:h-32 rounded-full flex items-center justify-center border-4 border-white bg-white shadow-md transition-all cursor-pointer overflow-hidden";
+                document.getElementById(`colorFill${i}`).classList.add('hidden');
+                document.getElementById(`textFill${i}`).classList.remove('hidden');
+                document.getElementById(`textFill${i}`).style.color = '#1e293b';
+            }
+
+            const randomPick = Math.floor(Math.random() * colorData.length);
+            activeQuiz = colorData[randomPick];
+
+            let wrongPool = colorData.filter(item => item.id !== activeQuiz.id);
+            wrongPool = wrongPool.sort(() => Math.random() - 0.5).slice(0, 3);
+
+            currentOptions = [activeQuiz, ...wrongPool].sort(() => Math.random() - 0.5);
+
+            let currentTurnMode = chosenLvl;
+            if (chosenLvl === 3) {
+                currentTurnMode = Math.random() > 0.5 ? 1 : 2;
+            }
+
+            if (currentTurnMode === 1) {
+                // Level 1: คำถามเป็นคำศัพท์ ตัวเลือกเป็นกลุ่มสีกลม
+                document.getElementById('questionColorBox').classList.add('hidden');
+                document.getElementById('mainQuestionTitle').innerText = activeQuiz.en;
+                document.getElementById('mainQuestionTitle').style.color = '#ffffff';
+
+                currentOptions.forEach((opt, index) => {
+                    const txt = document.getElementById(`textFill${index}`);
+                    const paint = document.getElementById(`colorFill${index}`);
+                    txt.classList.add('hidden');
+                    paint.classList.remove('hidden');
+                    paint.style.backgroundColor = opt.hex;
+                });
+            } else {
+                // Level 2: คำถามเป็นสี และตัวเลือกเป็นตัวอักษรลายมือที่ชัดเจน
+                document.getElementById('questionColorBox').classList.remove('hidden');
+                document.getElementById('questionColorBox').style.backgroundColor = activeQuiz.hex;
+                document.getElementById('mainQuestionTitle').innerText = "What color is this?";
+                document.getElementById('mainQuestionTitle').style.color = '#67e8f9';
+
+                currentOptions.forEach((opt, index) => {
+                    const txt = document.getElementById(`textFill${index}`);
+                    txt.innerText = opt.en;
+                    txt.classList.remove('hidden');
+                });
+            }
+        }
+
+        // --- ตัดสินคำตอบและแสดงเอฟเฟกต์ไฟสว่างวาบขอบเขียว/แดง ---
+        function commitAnswer(idx) {
+            if (lockedAnswerState) return;
+            lockedAnswerState = true;
+
+            const finalPick = currentOptions[idx];
+            const checkTrue = (finalPick.id === activeQuiz.id);
+            const flashNode = document.getElementById('screenFlash');
+
+            if (checkTrue) {
+                score += 10;
+                document.getElementById('scoreText').innerText = score;
+                triggerCorrectSound();
+
+                flashNode.className = "absolute inset-0 z-40 pointer-events-none flash-success";
+                setTimeout(() => { flashNode.className = "absolute inset-0 z-40 pointer-events-none"; }, 500);
+
+                currentOptions.forEach((opt, i) => {
+                    const box = document.getElementById(`choiceBox${i}`);
+                    if (i === idx) {
+                        box.className = "game-choice-btn relative w-28 h-28 sm:w-32 sm:h-32 rounded-full flex items-center justify-center border-4 border-green-400 bg-green-500 shadow-xl scale-110 z-10 transition-all text-white";
+                        document.getElementById(`textFill${i}`).style.color = '#ffffff';
+                    } else {
+                        box.style.opacity = '0';
+                    }
+                });
+            } else {
+                triggerWrongSound();
+
+                flashNode.className = "absolute inset-0 z-40 pointer-events-none flash-danger";
+                setTimeout(() => { flashNode.className = "absolute inset-0 z-40 pointer-events-none"; }, 500);
+
+                currentOptions.forEach((opt, i) => {
+                    const box = document.getElementById(`choiceBox${i}`);
+                    if (i === idx) {
+                        box.className = "game-choice-btn relative w-28 h-28 sm:w-32 sm:h-32 rounded-full flex items-center justify-center border-4 border-rose-400 bg-rose-500 shadow-lg scale-105 z-10 transition-all text-white";
+                        document.getElementById(`textFill${i}`).style.color = '#ffffff';
+                    } else if (opt.id === activeQuiz.id) {
+                        box.className = "game-choice-btn relative w-28 h-28 sm:w-32 sm:h-32 rounded-full flex items-center justify-center border-4 border-green-400 bg-green-500 shadow-xl scale-110 z-10 transition-all text-white";
+                        document.getElementById(`textFill${i}`).style.color = '#ffffff';
+                    } else {
+                        box.style.opacity = '0';
+                    }
+                });
+            }
+
+            setTimeout(() => {
+                if (runningGame) nextQuestion();
+            }, 1800);
+        }
+
+        // --- ทำงานเมื่อหมดเวลาส่งผลสรุปพร้อมเสียงชัยชนะ (Finish Sound) ---
+        function stopMatch() {
+            runningGame = false;
+            clearInterval(clockInterval);
+            
+            // ปิดเสียงเพลงประกอบชั่วคราวเพื่อให้เสียงประกาศฉลองของเด็กเด่นขึ้น
+            if (musicActive) {
+                soundBg.pause();
+                musicActive = false;
+                document.getElementById('musicToggleBtn').innerText = "🔊 เปิดเสียงเพลง";
+            }
+
+            // เปิดเล่นเอฟเฟกต์เสียงฉลองหมดเวลา (Finish sound)
+            triggerFinishSound();
+
+            document.getElementById('playZoneScreen').classList.add('hidden');
+            document.getElementById('summaryScreen').classList.remove('hidden');
+            document.getElementById('totalScoreText').innerText = score;
+
+            let speech = "พยายามต่อไปนะคนเก่ง! สู้ๆ นะจ๊ะ 🌈";
+            if (score >= 120) {
+                speech = "สุดยอดอัจฉริยะวิชาภาษาอังกฤษ! สีสันดีเยี่ยมเก่งมากที่สุดในโลกเลยจ้า! 🥇";
+            } else if (score >= 60) {
+                speech = "เก่งกาจมากเด็กๆ! มีทักษะจำแนกสีที่เก่งมากๆ เลยนะ 🥈";
+            }
+            
+            document.getElementById('feedbackQuote').innerText = speech;
+        }
+    </script>
+</body>
+</html>
